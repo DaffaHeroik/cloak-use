@@ -1,209 +1,130 @@
 # cloak-use
 
-**Browser untuk AI agent — text-first, bukan screenshot.**
+**Text-first browser automation for AI agents.** `cloak-use` connects to a local Chromium-based browser over Chrome DevTools Protocol (CDP), reads pages through their accessibility tree, and exposes browser actions through an MCP server, Python module, and CLI.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org)
 [![CI](https://github.com/DaffaHeroik/cloak-use/actions/workflows/ci.yml/badge.svg)](https://github.com/DaffaHeroik/cloak-use/actions/workflows/ci.yml)
-[![Glama: cloak-use](https://glama.ai/mcp/servers/DaffaHeroik/cloak-use/badges/score.svg)](https://glama.ai/mcp/servers/DaffaHeroik/cloak-use)
-[![MCP](https://img.shields.io/badge/MCP-27%20tools-0e1618.svg)](https://modelcontextprotocol.io)
-
-MCP server + engine CDP + CLI + daemon + auth layer, semua di 1 repo.
-BACA halaman lewat Accessibility tree sebagai **teks**: 1 halaman ≈ 2 detik,
-~500 token. Bandingkan screenshot-driven agent (Browser Use): 5-30 detik per
-langkah + ribuan token gambar. **90% lebih cepat, 99% lebih murah** untuk 90%
-kasus web automation.
-
-Contribute? Baca [CONTRIBUTING.md](CONTRIBUTING.md) — issue & PR disambut.
-
-```
-          ┌─────────────────────────────────────────────────────┐
-          │  Browser Cloak (anti-detect, profil login asli)     │
-          │  CDP :9222                                          │
-          └──────────────┬──────────────────────┬───────────────┘
-                         │                      │
-              ┌──────────▼──────────┐   ┌───────▼─────────────┐
-              │ cloak.py (engine)   │   │ cbd (daemon unix-    │
-              │ CDP websocket       │   │ socket, ~0.02s/kick) │
-              │ + 27 tools MCP      │   └───────┬─────────────┘
-              │ (server.py)         │           │
-              └──────────┬──────────┘   ┌───────▼─────────────┐
-                         │             │ cb (CLI manusia)     │
-              ┌──────────▼──────────┐  └─────────────────────┘
-              │ Auth layer          │
-              │ vault + auto_auth   │
-              │ + Gmail/To Do API   │
-              └─────────────────────┘
-```
-
-## Kenapa bukan Browser Use / Playwright?
-
-| | cloak-use | Browser Use |
-|---|---|---|
-| Representasi halaman | AX tree → **teks** | screenshot → vision model |
-| 1 langkah | ~1-5 detik | 5-30 detik |
-| Token | ~100-500 / halaman | ribuan token gambar |
-| Login | pakai browser **sudah login** | sering harus re-login |
-| Anti-bot | fingerprint asli, Turnstile sering lolos sendiri | gampang ke-flag |
-
-Playwright: script manual per situs, agent gak bisa ambil keputusan dinamis.
-
-## Komponen
-
-| File | Fungsi |
-|---|---|
-| `cloak.py` | Engine CDP: tab management, AX tree reading, network layer |
-| `server.py` | **MCP server (stdio) — 27 tools** |
-| `bin/cb` | CLI text-first buat manusia + agent shell |
-| `bin/cbd` | Daemon unix-socket — 1 koneksi CDP permanen, ~0.02s per command |
-| `auth.py` | OAuth2/MSAL token refresh (Gmail, Microsoft To Do) |
-| `gmail_reader.py` / `todo_reader.py` | API reader, tanpa browser |
-| `vault.py` | Vault kredensial + cookie (XOR obfuscation, lihat docs) |
-| `auto_auth.py` | Deteksi form login → eskalasi kredensial → **fill tanpa auto-submit** |
-| `session_manager.py` | Save/restore cookie via CDP — login sekali |
-| `flow.py` | Contoh multi-step flow di 1 process (demo agent loop) |
-| `tests/` | Smoke test tanpa browser |
-
-## Docker
-
-Server-nya bisa jalan di container; browser CDP tetap di mesin utama
-(atau di container lain yang di-attach lewat `CLOAK_HOST`):
-
-```bash
-docker build -t cloak-use .
-docker run -i --rm   -e CLOAK_HOST=host.docker.internal -e CLOAK_PORT=9222   cloak-use
-# config MCP: command ["docker","run","-i","--rm",
-#   "-e","CLOAK_HOST=host.docker.internal","cloak-use"]
-```
+[![MCP](https://img.shields.io/badge/MCP-server-0e1618.svg)](https://modelcontextprotocol.io)
 
 ## Quick start
+
+### 1. Install
 
 ```bash
 git clone https://github.com/DaffaHeroik/cloak-use.git
 cd cloak-use
-pip install -e .                        # atau: pip install -r requirements.txt (cuma websocket-client)
-python3 setup_check.py                  # cek: browser CDP :9222 hidup?
-bash scripts/install.sh                  # (opsional) symlink cb + cbd ke /usr/local/bin
+python3 -m venv .venv
+source .venv/bin/activate             # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e .
 ```
 
-Butuh: 1 browser dengan `--remote-debugging-port=9222` di mesin yang sama.
+### 2. Start Chromium with CDP enabled
 
-MCP config (OpenCode / Claude / Cursor / Hermes):
+Start a **separate browser profile** for automation, rather than exposing your everyday profile. Example for Chromium on Linux:
+
+```bash
+chromium --remote-debugging-port=9222 --user-data-dir="$HOME/.cloak-use/chrome-profile"
+```
+
+Use the equivalent Chromium command for your OS. Keep the debugging port bound to localhost and do not expose it to an untrusted network. `cloak-use` expects CDP at `127.0.0.1:9222` by default; configure `CLOAK_HOST` and `CLOAK_PORT` to use another endpoint.
+
+Check the connection:
+
+```bash
+python setup_check.py
+python server.py call browser_status '{}'
+```
+
+### 3. Run the demo
+
+With the CDP-enabled browser running, open a second terminal in the repository:
+
+```bash
+source .venv/bin/activate
+python examples/demo.py
+```
+
+The demo serves a small local fixture, opens it in the browser, reads its accessibility tree, and prints the resulting text. It does not submit forms or access a real account. To try the live browser against a site yourself, navigate your automation browser to that site and run `python server.py call read_page '{}'`.
+
+### 4. Connect an MCP client
+
+Configure your MCP client to launch the server from this checkout. Example shape for clients that use `command` and `args`:
 
 ```json
 {
-  "mcp": {
+  "mcpServers": {
     "cloak-use": {
-      "type": "local",
-      "command": ["/path/to/cloak-use/server.py", "serve"]
+      "command": "/absolute/path/to/cloak-use/.venv/bin/python",
+      "args": ["/absolute/path/to/cloak-use/server.py", "serve"]
     }
   }
 }
 ```
 
-Debug tanpa MCP:
+Client configuration varies; use the equivalent local-stdio MCP configuration for your client. The server connects to the browser endpoint above.
+
+## What it provides
+
+- **Accessibility-tree reading:** `read_page` returns structured text and controls; choose `interactive`, `text`, or `all` content.
+- **Browser control:** navigate, inspect tabs, click by visible text, fill fields, select options, scroll, and wait for text.
+- **CDP network inspection:** tools such as `api_snapshot` and `watch_response` can inspect responses from the attached page.
+- **Optional session helpers:** save/restore cookies and use the credential-vault/auth helpers.
+- **Optional integrations:** Gmail and Microsoft To Do readers use their own OAuth setup.
+
+Useful tools include `browser_status`, `list_tabs`, `open_tab`, `attach_tab`, `goto`, `goto_fast`, `read_page`, `click_text`, `fill`, `wait_for_text`, `api_snapshot`, and `screenshot`. See the tool definitions in [`server.py`](server.py) for the current complete list and arguments.
+
+CLI examples:
 
 ```bash
-python3 server.py call browser_status '{}'
-python3 server.py call read_page '{}'
-cb open https://example.com        # CLI
+python server.py call browser_status '{}'
+python server.py call read_page '{"include":"interactive","max_nodes":100}'
 ```
 
-## Tools MCP (27)
+Python example:
 
-| Tool | Kegunaan |
-|---|---|
-| `browser_status` | status browser + daftar tab, jalankan pertama |
-| `list_tabs` / `open_tab` / `attach_tab` / `close_tab` | manajemen tab |
-| `goto` | navigate tab aktif |
-| `goto_fast` | navigate + baca halaman dalam 1 putaran (34% lebih cepat) |
-| `read_page` | **baca halaman sebagai teks** (`include`: interactive/text/all) |
-| `click_text` | klik element berdasarkan teks, tanpa selector CSS |
-| `fill` / `select_option` / `upload_file` / `press_key` | input primitives (React-friendly) |
-| `wait_for_text` | tunggu teks muncul/hilang — poll DOM 300ms |
-| `scroll` / `eval` | scroll, JS arbitrary (power user) |
-| `screenshot` | fallback canvas/chart/map only |
-| `api_snapshot` | **scraping killer: semua response body API (JSON mentah)** |
-| `watch_response` | tunggu 1 endpoint spesifik, ambil body-nya |
-| `block_junk` | block image/font/css/analytics |
-| `session_status` / `session_save` / `session_restore` | cookie vault — login sekali |
-| `session_guard` | auto-heal sesi SSO (google/microsoft/github) — jalan via systemd timer tiap 30 menit |
-| `gmail_inbox` / `gmail_search` | Gmail API tanpa browser |
-| `todo_summary` | Microsoft To Do via Graph API |
+```python
+import cloak
 
-### Network layer — keunggulan utama untuk scraping
-
-SPA mengambil data dari API JSON. Daripada render + parse DOM, ambil
-response body-nya langsung — zero DOM parsing:
-
-```
-api_snapshot  →  /api/user/me, /api/user/dashboard, /api/notifications
-                 JSON terstruktur, 7 detik, ~1.5K token
-read_page     →  teks UI, 3.1 detik, ~150 token (untuk eksplorasi)
+cloak.attach(url_contains="example.com")
+page = cloak.read_page(include="interactive", max_nodes=100)
+print(page["title"])
+print("\n".join(page["lines"]))
 ```
 
-## Auth layer
+## Reproducible benchmark
 
-Prinsip: **agent tidak pernah ngetik kredensial owner.**
-
-1. `vault.py` — simpan kredensial + cookie per domain. Setelah login pertama,
-   `session_restore` bikin 7 hari tanpa login ulang.
-2. `auto_auth.py` — deteksi form login yang nyata (email/password/OTP/captcha),
-   eskalasi via credential provider:
-   - `CLOAK_CREDENTIALS_CMD` (env) — command custom, return JSON
-     `{field: value}`. Escape hatch untuk PWA/secret manager/layanan lain.
-   - CLI `vault-ask` (kalau ada di PATH) — form nembak HP owner.
-   Hasilnya **di-fill, tidak di-submit**. Submit tetap keputusan sadar
-   (`click_text`/`eval`), owner yang kontrol.
-3. `auth.py` + `gmail_reader.py` + `todo_reader.py` — OAuth2 (Google) &
-   MSAL (Microsoft) token refresh otomatis, API tanpa browser.
-
-Setup token (opsional):
+The repository includes a benchmark harness and a deterministic local HTML fixture. It measures `read_page` and navigation-plus-read timings against your own Chromium/CDP setup; it does **not** claim a universal speed or cost advantage.
 
 ```bash
-mkdir -p ~/.cloak-use
-# Google: OAuth2 client + refresh_token → google_token.json
-# Microsoft: MSAL cache → msal_token_cache.json
-# Override path: env GOOGLE_TOKEN_PATH / MSAL_TOKEN_PATH
+# Terminal 1: serve the fixture from the repository root
+python -m http.server 8765 --bind 127.0.0.1 --directory examples
+
+# Terminal 2: start Chromium with --remote-debugging-port=9222, then:
+python benchmarks/run.py
 ```
 
-## Performance (ukur)
+The script opens the fixture in a new tab. Set `CLOAK_BENCH_URL` to another controlled page if needed. Set `BENCH_WARMUPS` (default `3`) and `BENCH_ITERATIONS` (default `20`) to adjust the run. Results are JSON with sample count, median, p95, and output character count; character count is only a size proxy, **not** a model-token count.
 
-| Operasi | Waktu |
-|---|---|
-| Attach + baca tab existing | **354ms** |
-| `js()` evaluate | **51ms** |
-| Gmail flow (10 email via API) | **0.39s** |
-| `cb` via daemon cbd | **~0.02s** per command |
-| Buka tab baru + SPA load | 4-8s |
-| Full agent loop (read→click→verify) | **9.3s, ~170 token** |
+For comparisons, keep the same machine, browser version, fixture, CDP endpoint, network conditions, and warm-up/iteration counts. Run each configuration at least three times, report each run and its median/p95, and note whether the browser cache is warm. Do not compare results from different pages or treat a local fixture result as a real-site guarantee. Navigation and page rendering are inherently variable.
 
-## Config
+## Security notes
 
-| Env | Default | Kegunaan |
-|---|---|---|
-| `CLOAK_HOST` / `CLOAK_PORT` | `127.0.0.1` / `9222` | CDP target |
-| `CLOAK_USE_HOME` | `~/.cloak-use` | vault + cbd log |
-| `CLOAK_VAULT_KEY` | built-in | XOR key vault (override) |
-| `GOOGLE_TOKEN_PATH` | `~/.cloak-use/google_token.json` | token Google |
-| `MSAL_TOKEN_PATH` | `~/.cloak-use/msal_token_cache.json` | cache MSAL |
-| `CLOAK_CREDENTIALS_CMD` | — | credential provider custom |
-| `CB_CDP` / `CB_PROFILE` | `http://127.0.0.1:9222` / `~/.chrome-novnc` | cb |
+- CDP grants powerful control over the attached browser, including access to logged-in sessions. Use a dedicated profile and bind CDP to localhost.
+- `eval` can execute arbitrary JavaScript in the attached page. Only attach to sites you trust.
+- The built-in vault uses XOR obfuscation, not cryptographic encryption. Do not store sensitive credentials there; use a proper secret manager.
+- Authentication helpers fill detected login fields but do not automatically submit them. Review actions before submitting forms.
+- Browser automation may expose page content and account data to the MCP client you configure. Review that client's data handling.
 
-## Peringatan
+## Development
 
-Browser target punya session login asli. `eval` bisa menjalankan JS apa pun
-di domain yang ter-attach. Jangan arahkan ke situs yang belum dipercaya.
-`vault.py` pakai XOR obfuscation (bukan enkripsi kriptografis) — jangan
-simpan kredensial kritis di situ, pakai secret manager.
+```bash
+python tests/test_smoke.py
+```
 
-## Contributing
+Issues and pull requests are welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-Bugs, feature request, dan koreksi di [issues](../../issues).
-PR: fork → branch → `python3 tests/test_smoke.py` (harus semua PASS) → PR.
-Detail: [CONTRIBUTING.md](CONTRIBUTING.md).
+## License
 
-## Lisensi
-
-**MIT** — bebas dipakai, dimodifikasi, didistribusikan, bahkan untuk produk
-komersial. Syarat: copyright notice tetap ada.
+MIT. See [`LICENSE`](LICENSE).
